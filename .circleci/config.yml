@@ -20,31 +20,16 @@ jobs:
 
             Add-Type -AssemblyName System.Drawing
             Add-Type -AssemblyName System.Windows.Forms
-            Add-Type -TypeDefinition @"
-            using System;
-            using System.Runtime.InteropServices;
-            public class Win {
-              [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
-              [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
-            }
-            "@
 
             Log '== Sesion =='
             Log ('Usuario: ' + [Environment]::UserName)
             Log ('Sesion: ' + [System.Diagnostics.Process]::GetCurrentProcess().SessionId)
             Log ('Escritorio virtual: ' + [System.Windows.Forms.SystemInformation]::VirtualScreen)
 
-            Log '== Limpiar el escritorio de ventanas del runner =='
+            Log '== Ventanas del escritorio =='
             foreach ($p in Get-Process) {
-              try {
-                if ($p.MainWindowHandle -ne 0) {
-                  $t = $p.MainWindowTitle
-                  Log ('Ventana: ' + $p.ProcessName + ' | ' + $t)
-                  if ($t -match 'machine-agent|IncrediBuild|Administrator') { [Win]::PostMessage($p.MainWindowHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Log ('  cerrada: ' + $p.ProcessName) }
-                }
-              } catch {}
+              try { if ($p.MainWindowHandle -ne 0) { Log ('Ventana: ' + $p.ProcessName + ' | ' + $p.MainWindowTitle) } } catch {}
             }
-            Start-Sleep -Seconds 2
 
             Log '== ffmpeg =='
             $ff = $null
@@ -91,7 +76,8 @@ jobs:
               Start-Sleep -Seconds 5
               $p.Refresh()
               $panel = Get-Process ServiciosRadioDriveAdmin -ErrorAction SilentlyContinue | Select-Object -First 1
-              Log ('  +' + [int]((Get-Date) - $t0).TotalSeconds + 's instalador vivo=' + (-not $p.HasExited) + ' panel=' + [bool]$panel)
+              $el = (Get-Date) - $t0
+              Log ('  +' + [string][int]$el.TotalSeconds + 's instalador vivo=' + [string](-not $p.HasExited) + ' panel=' + [string][bool]$panel)
               if ($panel -and $panel.MainWindowHandle -ne 0) { break }
             }
             Shot 'instalado'
