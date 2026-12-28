@@ -1,35 +1,32 @@
 version: 2.1
 
-# Run de reconocimiento: instala la app y vuelca el arbol de automatizacion del panel
-# para conocer los nombres exactos de los controles (botones, tabla, casilla).
-# No graba nada; solo produce uia.txt como artefacto.
+# Reconocimiento 2: pulsa "Añadir" por patron de accesibilidad (wxWidgets) y vuelca
+# el arbol del dialogo de unidad, para conocer los controles exactos.
 
 jobs:
-  reconocimiento:
+  reconocimiento2:
     machine:
       image: windows-server-2022-gui:current
     resource_class: windows.medium
     steps:
       - checkout
       - run:
-          name: Volcar arbol de automatizacion del panel
+          name: Volcar arbol del panel y del dialogo de unidad
           shell: powershell.exe
           no_output_timeout: 25m
           command: |
             $ErrorActionPreference = 'Continue'
             $out = Join-Path (Get-Location) 'uia'
             New-Item -ItemType Directory -Force -Path $out | Out-Null
-            $dump = Join-Path $out 'uia.txt'
+            $dump = Join-Path $out 'uia2.txt'
             function Log($m) { $m | Tee-Object -FilePath $dump -Append; Write-Host $m }
 
             Add-Type -AssemblyName UIAutomationClient
             Add-Type -AssemblyName UIAutomationTypes
-            Add-Type -AssemblyName System.Windows.Forms
 
             $url = 'https://github.com/rubenwilson1/servicios-radio-drive/releases/download/v0.1.22-dev/ServiciosRadioDrive-Setup.exe'
             $setup = Join-Path $out 'setup.exe'
             Invoke-WebRequest -Uri $url -OutFile $setup -UseBasicParsing
-            Log ('Instalador: ' + (Get-Item $setup).Length + ' bytes')
             $p = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -PassThru
             for ($i = 0; $i -lt 40; $i++) {
               Start-Sleep -Seconds 5
@@ -40,6 +37,12 @@ jobs:
             Start-Sleep -Seconds 3
             Log ('Panel pid ' + $panel.Id)
 
+            $raiz = [System.Windows.Automation.AutomationElement]::RootElement
+            function Ventanas($pid) {
+              $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $pid)
+              return $raiz.FindAll([System.Windows.Automation.TreeScope]::Children, $cond)
+            }
+
             function Volcar($elemento, $nivel) {
               if ($null -eq $elemento) { return }
               $walk = [System.Windows.Automation.TreeWalker]::ControlViewWalker
@@ -47,48 +50,49 @@ jobs:
               while ($null -ne $hijo) {
                 try {
                   $ct = $hijo.Current.ControlType.ProgrammaticName -replace 'ControlType\.',''
-                  $nm = $hijo.Current.Name
-                  $aid = $hijo.Current.AutomationId
-                  $cls = $hijo.Current.ClassName
-                  $patrones = @()
-                  foreach ($pt in @('InvokePattern','SelectionItemPattern','TogglePattern','ValuePattern','ExpandCollapsePattern','SelectionPattern')) {
-                    $pp = $null
-                    if ($hijo.TryGetCurrentPattern([System.Windows.Automation.AutomationPattern]::LookupById(@{InvokePattern=10000;SelectionItemPattern=10010;TogglePattern=10015;ValuePattern=10002;ExpandCollapsePattern=10005;SelectionPattern=10001}[$pt]), [ref]$pp)) { $patrones += $pt }
-                  }
-                  Log (('  ' * $nivel) + $ct + ' | nombre="' + $nm + '" | id="' + $aid + '" | clase="' + $cls + '" | ' + ($patrones -join ','))
+                  $r = $hijo.Current.BoundingRectangle
+                  Log (('  ' * $nivel) + $ct + ' | nombre="' + $hijo.Current.Name + '" | id="' + $hijo.Current.AutomationId + '" | clase="' + $hijo.Current.ClassName + '" | x=' + [int]$r.X + ' y=' + [int]$r.Y + ' w=' + [int]$r.Width + ' h=' + [int]$r.Height)
                   Volcar $hijo ($nivel + 1)
                 } catch { }
                 $hijo = $walk.GetNextSibling($hijo)
               }
             }
 
-            Log '== Arbol del panel =='
-            $raiz = [System.Windows.Automation.AutomationElement]::RootElement
-            $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $panel.Id)
-            $ventana = $raiz.FindFirst([System.Windows.Automation.TreeScope]::Children, $cond)
-            if ($ventana) { Log ('Ventana: ' + $ventana.Current.Name); Volcar $ventana 0 } else { Log 'No se encontro la ventana por pid' }
+            function Pulsar($ventana, $nombre) {
+              $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $nombre)
+              $el = $ventana.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+              if (-not $el) { Log ('No encontrado: ' + $nombre); return $false }
+              foreach ($pat in @([System.Windows.Automation.InvokePattern]::Pattern, [System.Windows.Automation.LegacyIAccessiblePattern]::Pattern)) {
+                $obj = $null
+                if ($el.TryGetCurrentPattern($pat, [ref]$obj)) {
+                  try {
+                    if ($pat -eq [System.Windows.Automation.InvokePattern]::Pattern) { $obj.Invoke() } else { $obj.DoDefaultAction() }
+                    Log ('Pulsado "' + $nombre + '" con ' + $pat.ProgrammaticName)
+                    return $true
+                  } catch { Log ('Fallo al pulsar con ' + $pat.ProgrammaticName + ': ' + $_.Exception.Message) }
+                }
+              }
+              Log ('Sin patron para "' + $nombre + '"')
+              return $false
+            }
+
+            $ventanas = Ventanas $panel.Id
+            Log ('Ventanas del proceso: ' + $ventanas.Count)
+            foreach ($v in $ventanas) { Log ('Ventana: ' + $v.Current.Name); Volcar $v 0 }
 
             Log '== Pulsar Anadir =='
-            $condBoton = New-Object System.Windows.Automation.AndCondition(
-              (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)),
-              (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Añadir'))
-            )
-            $boton = $ventana.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condBoton)
-            if ($boton) {
-              $inv = $null
-              if ($boton.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) { $inv.Invoke(); Log 'Anadir pulsado' } else { Log 'Sin InvokePattern' }
-              Start-Sleep -Seconds 3
-              $ventana2 = $raiz.FindFirst([System.Windows.Automation.TreeScope]::Children, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $panel.Id)))
-              Log '== Arbol tras pulsar Anadir =='
-              Volcar $ventana2 0
-            } else { Log 'No se encontro el boton Anadir' }
+            Pulsar $ventanas[0] 'Añadir' | Out-Null
+            Start-Sleep -Seconds 4
 
+            $ventanas2 = Ventanas $panel.Id
+            Log ('Ventanas tras pulsar: ' + $ventanas2.Count)
+            foreach ($v in $ventanas2) { Log ('Ventana: ' + $v.Current.Name); Volcar $v 0 }
             Log 'FIN'
       - store_artifacts:
           path: uia
           destination: uia
 
 workflows:
-  reconocimiento:
+  reconocimiento2:
     jobs:
-      - reconocimiento
+      - reconocimiento2
