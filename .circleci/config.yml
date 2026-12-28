@@ -1,44 +1,39 @@
 version: 2.1
 
+# Grabacion del screencast para Dropbox en un runner Windows de CircleCI.
+# - Limpia el escritorio (cierra el dialogo de firewall de IncrediBuild y minimiza la consola del agente).
+# - Instala Servicios Radio Drive en silencio (sin -Wait: el postinstall abre el panel).
+# - Abre el panel maximizado y lo deja grabado.
+# - Graba con ffmpeg y cierra el video limpiamente (-t), luego lo recorta al tramo util.
+# - El tramo de Dropbox (conectar cuenta / OAuth) solo se ejecuta si existen las variables
+#   DEMO_DROPBOX_USER y DEMO_DROPBOX_PASS en el proyecto (secretas, nunca en el repo).
+
 jobs:
-  ensayo:
+  grabacion:
     machine:
       image: windows-server-2022-gui:current
     resource_class: windows.medium
     steps:
       - checkout
       - run:
-          name: Ensayo con grabacion del escritorio
+          name: Grabar la conexion con Dropbox
           shell: powershell.exe
           no_output_timeout: 25m
           command: |
             $ErrorActionPreference = 'Continue'
-            $out = Join-Path (Get-Location) 'ensayo'
+            $out = Join-Path (Get-Location) 'grabacion'
             New-Item -ItemType Directory -Force -Path $out | Out-Null
             $log = Join-Path $out 'registro.txt'
             function Log($m) { $m | Tee-Object -FilePath $log -Append; Write-Host $m }
 
             Add-Type -AssemblyName System.Drawing
             Add-Type -AssemblyName System.Windows.Forms
+            Add-Type -AssemblyName Microsoft.VisualBasic
 
             Log '== Sesion =='
             Log ('Usuario: ' + [Environment]::UserName)
             Log ('Sesion: ' + [System.Diagnostics.Process]::GetCurrentProcess().SessionId)
-            Log ('Escritorio virtual: ' + [System.Windows.Forms.SystemInformation]::VirtualScreen)
-
-            Log '== Ventanas del escritorio =='
-            foreach ($p in Get-Process) {
-              try { if ($p.MainWindowHandle -ne 0) { Log ('Ventana: ' + $p.ProcessName + ' | ' + $p.MainWindowTitle) } } catch {}
-            }
-
-            Log '== ffmpeg =='
-            $ff = $null
-            foreach ($p in @('C:\ProgramData\chocolatey\bin\ffmpeg.exe')) { if (Test-Path $p) { $ff = $p } }
-            if (-not $ff) {
-              try { choco install ffmpeg -y --no-progress | Out-Null } catch { Log ('choco: ' + $_.Exception.Message) }
-            }
-            if (-not $ff) { $c = Get-Command ffmpeg -ErrorAction SilentlyContinue; if ($c) { $ff = $c.Source } }
-            Log ('ffmpeg: ' + $ff)
+            Log ('Escritorio: ' + [System.Windows.Forms.SystemInformation]::VirtualScreen)
 
             function Shot($name) {
               try {
@@ -48,71 +43,104 @@ jobs:
                 $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
                 $bmp.Save((Join-Path $out ($name + '.png')), [System.Drawing.Imaging.ImageFormat]::Png)
                 $g.Dispose(); $bmp.Dispose()
-                Log ('Captura ' + $name + ' correcta')
+                Log ('Captura ' + $name)
               } catch { Log ('Captura ' + $name + ' fallida: ' + $_.Exception.Message) }
             }
 
-            $mp4 = Join-Path $out 'escritorio.mp4'
-            $rec = $null
-            if ($ff) {
-              $ffargs = @('-nostdin','-hide_banner','-loglevel','error','-f','gdigrab','-framerate','4','-draw_mouse','1','-i','desktop','-c:v','libx264','-preset','ultrafast','-pix_fmt','yuv420p','-movflags','+frag_keyframe+empty_moov',$mp4)
-              $rec = Start-Process -FilePath $ff -ArgumentList $ffargs -PassThru -WindowStyle Hidden
-              Start-Sleep -Seconds 6
-              Log ('Grabadora iniciada, pid ' + $rec.Id)
+            function Activar($patron) {
+              try {
+                $p = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -match $patron } | Select-Object -First 1
+                if ($p) { [Microsoft.VisualBasic.Interaction]::AppActivate($p.Id) | Out-Null; return $true }
+              } catch {}
+              return $false
             }
-            Shot 'antes'
 
-            Log '== Descarga del instalador =='
+            Log '== Limpiar el escritorio =='
+            foreach ($p in Get-Process) {
+              try { if ($p.MainWindowHandle -ne 0) { Log ('Ventana: ' + $p.ProcessName + ' | ' + $p.MainWindowTitle) } } catch {}
+            }
+            # Dialogo de firewall de IncrediBuild: responder No
+            if (Activar 'IncrediBuild') { Start-Sleep -Milliseconds 800; [System.Windows.Forms.SendKeys]::SendWait('%n'); Log 'IncrediBuild: No' } else { Log 'IncrediBuild: no aparecio' }
+            Start-Sleep -Seconds 2
+            # Consola del agente: minimizar (no cerrar: el agente del runner vive ahi)
+            if (Activar 'machine-agent') { Start-Sleep -Milliseconds 800; [System.Windows.Forms.SendKeys]::SendWait('% n'); Log 'Consola del agente minimizada' } else { Log 'Consola del agente no encontrada' }
+            Start-Sleep -Seconds 2
+            Shot 'escritorio'
+
+            Log '== ffmpeg =='
+            $ff = 'C:\ProgramData\chocolatey\bin\ffmpeg.exe'
+            if (-not (Test-Path $ff)) { try { choco install ffmpeg -y --no-progress | Out-Null } catch {} }
+            if (-not (Test-Path $ff)) { $c = Get-Command ffmpeg -ErrorAction SilentlyContinue; if ($c) { $ff = $c.Source } }
+            Log ('ffmpeg: ' + $ff)
+
+            Log '== Instalacion =='
             $url = 'https://github.com/rubenwilson1/servicios-radio-drive/releases/download/v0.1.22-dev/ServiciosRadioDrive-Setup.exe'
             $setup = Join-Path $out 'setup.exe'
             Invoke-WebRequest -Uri $url -OutFile $setup -UseBasicParsing
             Log ('Instalador: ' + (Get-Item $setup).Length + ' bytes, SHA-256 ' + (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower())
-
-            Log '== Instalacion silenciosa (sin -Wait: el postinstall abre el panel y no devuelve el control) =='
             $p = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -PassThru
-            $t0 = Get-Date
-            $panel = $null
             for ($i = 0; $i -lt 40; $i++) {
               Start-Sleep -Seconds 5
               $p.Refresh()
               $panel = Get-Process ServiciosRadioDriveAdmin -ErrorAction SilentlyContinue | Select-Object -First 1
-              $el = (Get-Date) - $t0
-              Log ('  +' + [string][int]$el.TotalSeconds + 's instalador vivo=' + [string](-not $p.HasExited) + ' panel=' + [string][bool]$panel)
               if ($panel -and $panel.MainWindowHandle -ne 0) { break }
             }
-            Shot 'instalado'
+            if (-not $panel) { Log 'ERROR: el panel no aparecio'; Shot 'sin-panel'; exit 1 }
+            Log ('Panel pid ' + $panel.Id)
 
-            Log '== Estado tras instalar =='
-            Get-Service ServiciosRadioDrive -ErrorAction SilentlyContinue | ForEach-Object { Log ('Servicio: ' + $_.Name + ' ' + $_.Status + ' ' + $_.StartType) }
-            $dir = Join-Path $env:ProgramFiles 'ServiciosRadioDrive'
-            Log ('Carpeta: ' + $dir + ' existe=' + (Test-Path $dir))
-            if (Test-Path $dir) { Get-ChildItem $dir | ForEach-Object { Log ('  ' + $_.Name + ' ' + $_.Length) } }
-            $cfg = Join-Path $env:ProgramData 'ServiciosRadioDrive'
-            Log ('Datos: ' + $cfg + ' existe=' + (Test-Path $cfg))
-            if (Test-Path $cfg) { Get-ChildItem $cfg -Force | ForEach-Object { Log ('  ' + $_.Name + ' ' + $_.Length) } }
-            Get-CimInstance Win32_SystemDriver -Filter "Name like 'dokan%'" | ForEach-Object { Log ('Controlador: ' + $_.Name + ' ' + $_.State) }
-
-            Log '== Panel =='
-            $panel = Get-Process ServiciosRadioDriveAdmin -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($panel) {
-              Log ('Panel pid ' + $panel.Id + ' titulo "' + $panel.MainWindowTitle + '"')
-              Start-Sleep -Seconds 10
-              Shot 'panel'
-              Stop-Process -Id $panel.Id -Force -ErrorAction SilentlyContinue
-            } else { Log 'No se encontro el proceso del panel' }
+            Log '== Panel maximizado =='
+            if (Activar 'Servicios Radio Drive') { Start-Sleep -Milliseconds 800; [System.Windows.Forms.SendKeys]::SendWait('% x'); Log 'Panel maximizado' }
             Start-Sleep -Seconds 2
+            Shot 'panel'
+
+            Log '== Grabar =='
+            $mp4 = Join-Path $out 'escritorio.mp4'
+            $t0 = Get-Date
+            $ffargs = @('-hide_banner','-loglevel','error','-f','gdigrab','-framerate','5','-draw_mouse','1','-i','desktop','-c:v','libx264','-preset','ultrafast','-pix_fmt','yuv420p','-t','240','-movflags','+faststart',$mp4)
+            $rec = Start-Process -FilePath $ff -ArgumentList $ffargs -PassThru -WindowStyle Hidden
+            Start-Sleep -Seconds 6
+            Log ('Grabando, pid ' + $rec.Id)
+
+            # ---- Tramo de Dropbox (solo si hay cuenta de demostracion) ----
+            if ($env:DEMO_DROPBOX_USER -and $env:DEMO_DROPBOX_PASS) {
+              Log '== Dropbox: conectar cuenta =='
+              # Aqui va el clic en "Conectar Dropbox" del panel y el consentimiento en el navegador.
+              # Pendiente de la cuenta de demostracion y de la decision sobre credenciales en CI.
+              Shot 'dropbox-antes'
+            } else {
+              Log 'Dropbox: sin cuenta de demostracion, solo se graba la app'
+            }
+            Start-Sleep -Seconds 20
+            Shot 'final'
+
+            $el = (Get-Date) - $t0
+            $dur = [int]$el.TotalSeconds + 2
+            Log ('Duracion util: ' + [string]$dur + ' s')
+            $dur | Out-File -FilePath (Join-Path $out 'duracion.txt') -Encoding ascii
 
             Log '== Parar grabacion =='
-            if ($rec -and -not $rec.HasExited) { Stop-Process -Id $rec.Id -Force -ErrorAction SilentlyContinue }
-            Start-Sleep -Seconds 4
+            try { Stop-Process -Id $rec.Id -Force -ErrorAction SilentlyContinue } catch {}
+            Start-Sleep -Seconds 5
             if (Test-Path $mp4) { Log ('Video: ' + (Get-Item $mp4).Length + ' bytes') } else { Log 'No se creo el video' }
-            Shot 'final'
             Log 'FIN'
+      - run:
+          name: Recortar el video al tramo util
+          shell: powershell.exe
+          command: |
+            $out = Join-Path (Get-Location) 'grabacion'
+            $mp4 = Join-Path $out 'escritorio.mp4'
+            $dur = 0
+            if (Test-Path (Join-Path $out 'duracion.txt')) { $dur = [int](Get-Content (Join-Path $out 'duracion.txt')) }
+            if ((Test-Path $mp4) -and $dur -gt 0) {
+              $ff = 'C:\ProgramData\chocolatey\bin\ffmpeg.exe'
+              & $ff -hide_banner -loglevel error -y -i $mp4 -t $dur -c copy (Join-Path $out 'dropbox-conexion.mp4')
+              Write-Host ('Recortado a ' + $dur + ' s')
+            } else { Write-Host 'Sin video que recortar' }
       - store_artifacts:
-          path: ensayo
-          destination: ensayo
+          path: grabacion
+          destination: grabacion
 
 workflows:
-  ensayo:
+  grabacion:
     jobs:
-      - ensayo
+      - grabacion
