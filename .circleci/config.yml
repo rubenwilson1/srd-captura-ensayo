@@ -99,3 +99,8 @@ jobs:
       - store_artifacts:
           path: ensayo
           destination: ensayo
+
+workflows:
+  ensayo:
+    jobs:
+      - ensayo
