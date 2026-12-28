@@ -135,8 +135,11 @@ jobs:
             if (Test-Path (Join-Path $out 'duracion.txt')) { $dur = [int](Get-Content (Join-Path $out 'duracion.txt')) }
             if ((Test-Path $mp4) -and $dur -gt 0) {
               $ff = 'C:\ProgramData\chocolatey\bin\ffmpeg.exe'
-              & $ff -hide_banner -loglevel error -y -i $mp4 -t $dur -c copy (Join-Path $out 'dropbox-conexion.mp4')
-              Write-Host ('Recortado a ' + $dur + ' s')
+              # Recodificar, no copiar: el ultimo fragmento del origen viene truncado y
+              # copiarlo dejaria un mp4 que falla al final. Se recorta 1 s antes del corte.
+              $corte = $dur - 1
+              & $ff -hide_banner -loglevel error -y -i $mp4 -t $corte -c:v libx264 -preset veryfast -pix_fmt yuv420p -movflags +faststart (Join-Path $out 'dropbox-conexion.mp4')
+              if (Test-Path (Join-Path $out 'dropbox-conexion.mp4')) { Write-Host ('Recodificado a ' + $corte + ' s') } else { Write-Host 'Fallo el recorte' }
             } else { Write-Host 'Sin video que recortar' }
       - store_artifacts:
           path: grabacion
