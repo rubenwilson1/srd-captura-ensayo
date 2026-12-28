@@ -1,151 +1,94 @@
 version: 2.1
 
-# Grabacion del screencast para Dropbox en un runner Windows de CircleCI.
-# - Limpia el escritorio (cierra el dialogo de firewall de IncrediBuild y minimiza la consola del agente).
-# - Instala Servicios Radio Drive en silencio (sin -Wait: el postinstall abre el panel).
-# - Abre el panel maximizado y lo deja grabado.
-# - Graba con ffmpeg y cierra el video limpiamente (-t), luego lo recorta al tramo util.
-# - El tramo de Dropbox (conectar cuenta / OAuth) solo se ejecuta si existen las variables
-#   DEMO_DROPBOX_USER y DEMO_DROPBOX_PASS en el proyecto (secretas, nunca en el repo).
+# Run de reconocimiento: instala la app y vuelca el arbol de automatizacion del panel
+# para conocer los nombres exactos de los controles (botones, tabla, casilla).
+# No graba nada; solo produce uia.txt como artefacto.
 
 jobs:
-  grabacion:
+  reconocimiento:
     machine:
       image: windows-server-2022-gui:current
     resource_class: windows.medium
     steps:
       - checkout
       - run:
-          name: Grabar la conexion con Dropbox
+          name: Volcar arbol de automatizacion del panel
           shell: powershell.exe
           no_output_timeout: 25m
           command: |
             $ErrorActionPreference = 'Continue'
-            $out = Join-Path (Get-Location) 'grabacion'
+            $out = Join-Path (Get-Location) 'uia'
             New-Item -ItemType Directory -Force -Path $out | Out-Null
-            $log = Join-Path $out 'registro.txt'
-            function Log($m) { $m | Tee-Object -FilePath $log -Append; Write-Host $m }
+            $dump = Join-Path $out 'uia.txt'
+            function Log($m) { $m | Tee-Object -FilePath $dump -Append; Write-Host $m }
 
-            Add-Type -AssemblyName System.Drawing
+            Add-Type -AssemblyName UIAutomationClient
+            Add-Type -AssemblyName UIAutomationTypes
             Add-Type -AssemblyName System.Windows.Forms
-            Add-Type -AssemblyName Microsoft.VisualBasic
 
-            Log '== Sesion =='
-            Log ('Usuario: ' + [Environment]::UserName)
-            Log ('Sesion: ' + [System.Diagnostics.Process]::GetCurrentProcess().SessionId)
-            Log ('Escritorio: ' + [System.Windows.Forms.SystemInformation]::VirtualScreen)
-
-            function Shot($name) {
-              try {
-                $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
-                $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-                $g = [System.Drawing.Graphics]::FromImage($bmp)
-                $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
-                $bmp.Save((Join-Path $out ($name + '.png')), [System.Drawing.Imaging.ImageFormat]::Png)
-                $g.Dispose(); $bmp.Dispose()
-                Log ('Captura ' + $name)
-              } catch { Log ('Captura ' + $name + ' fallida: ' + $_.Exception.Message) }
-            }
-
-            function Activar($patron) {
-              try {
-                $p = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -match $patron } | Select-Object -First 1
-                if ($p) { [Microsoft.VisualBasic.Interaction]::AppActivate($p.Id) | Out-Null; return $true }
-              } catch {}
-              return $false
-            }
-
-            Log '== Limpiar el escritorio =='
-            foreach ($p in Get-Process) {
-              try { if ($p.MainWindowHandle -ne 0) { Log ('Ventana: ' + $p.ProcessName + ' | ' + $p.MainWindowTitle) } } catch {}
-            }
-            # Dialogo de firewall de IncrediBuild: responder No
-            if (Activar 'IncrediBuild') { Start-Sleep -Milliseconds 800; [System.Windows.Forms.SendKeys]::SendWait('%n'); Log 'IncrediBuild: No' } else { Log 'IncrediBuild: no aparecio' }
-            Start-Sleep -Seconds 2
-            # Consola del agente: minimizar (no cerrar: el agente del runner vive ahi)
-            if (Activar 'machine-agent') { Start-Sleep -Milliseconds 800; [System.Windows.Forms.SendKeys]::SendWait('% n'); Log 'Consola del agente minimizada' } else { Log 'Consola del agente no encontrada' }
-            Start-Sleep -Seconds 2
-            Shot 'escritorio'
-
-            Log '== ffmpeg =='
-            $ff = 'C:\ProgramData\chocolatey\bin\ffmpeg.exe'
-            if (-not (Test-Path $ff)) { try { choco install ffmpeg -y --no-progress | Out-Null } catch {} }
-            if (-not (Test-Path $ff)) { $c = Get-Command ffmpeg -ErrorAction SilentlyContinue; if ($c) { $ff = $c.Source } }
-            Log ('ffmpeg: ' + $ff)
-
-            Log '== Grabar =='
-            # Salida fragmentada: el mp4 se puede leer aunque haya que cortar el proceso.
-            # El recorte final deja un archivo cerrado y reproducible.
-            $mp4 = Join-Path $out 'escritorio.mp4'
-            $ffargs = @('-hide_banner','-loglevel','error','-f','gdigrab','-framerate','5','-draw_mouse','1','-i','desktop','-c:v','libx264','-preset','ultrafast','-g','10','-pix_fmt','yuv420p','-t','300','-movflags','+frag_keyframe+empty_moov',$mp4)
-            $rec = Start-Process -FilePath $ff -ArgumentList $ffargs -PassThru -WindowStyle Hidden
-            $t0 = Get-Date
-            Start-Sleep -Seconds 6
-            Log ('Grabando, pid ' + $rec.Id)
-
-            Log '== Instalacion =='
             $url = 'https://github.com/rubenwilson1/servicios-radio-drive/releases/download/v0.1.22-dev/ServiciosRadioDrive-Setup.exe'
             $setup = Join-Path $out 'setup.exe'
             Invoke-WebRequest -Uri $url -OutFile $setup -UseBasicParsing
-            Log ('Instalador: ' + (Get-Item $setup).Length + ' bytes, SHA-256 ' + (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower())
+            Log ('Instalador: ' + (Get-Item $setup).Length + ' bytes')
             $p = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -PassThru
             for ($i = 0; $i -lt 40; $i++) {
               Start-Sleep -Seconds 5
-              $p.Refresh()
               $panel = Get-Process ServiciosRadioDriveAdmin -ErrorAction SilentlyContinue | Select-Object -First 1
               if ($panel -and $panel.MainWindowHandle -ne 0) { break }
             }
-            if (-not $panel) { Log 'ERROR: el panel no aparecio'; Shot 'sin-panel'; exit 1 }
+            if (-not $panel) { Log 'ERROR: el panel no aparecio'; exit 1 }
+            Start-Sleep -Seconds 3
             Log ('Panel pid ' + $panel.Id)
 
-            Log '== Panel maximizado =='
-            if (Activar 'Servicios Radio Drive') { Start-Sleep -Milliseconds 800; [System.Windows.Forms.SendKeys]::SendWait('% x'); Log 'Panel maximizado' }
-            Start-Sleep -Seconds 2
-            Shot 'panel'
-
-            # ---- Tramo de Dropbox (solo si hay cuenta de demostracion) ----
-            if ($env:DEMO_DROPBOX_USER -and $env:DEMO_DROPBOX_PASS) {
-              Log '== Dropbox: conectar cuenta =='
-              # Aqui va el clic en "Conectar Dropbox" del panel y el consentimiento en el navegador.
-              # Pendiente de la cuenta de demostracion y de la decision sobre credenciales en CI.
-              Shot 'dropbox-antes'
-            } else {
-              Log 'Dropbox: sin cuenta de demostracion, solo se graba la app'
+            function Volcar($elemento, $nivel) {
+              if ($null -eq $elemento) { return }
+              $walk = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+              $hijo = $walk.GetFirstChild($elemento)
+              while ($null -ne $hijo) {
+                try {
+                  $ct = $hijo.Current.ControlType.ProgrammaticName -replace 'ControlType\.',''
+                  $nm = $hijo.Current.Name
+                  $aid = $hijo.Current.AutomationId
+                  $cls = $hijo.Current.ClassName
+                  $patrones = @()
+                  foreach ($pt in @('InvokePattern','SelectionItemPattern','TogglePattern','ValuePattern','ExpandCollapsePattern','SelectionPattern')) {
+                    $pp = $null
+                    if ($hijo.TryGetCurrentPattern([System.Windows.Automation.AutomationPattern]::LookupById(@{InvokePattern=10000;SelectionItemPattern=10010;TogglePattern=10015;ValuePattern=10002;ExpandCollapsePattern=10005;SelectionPattern=10001}[$pt]), [ref]$pp)) { $patrones += $pt }
+                  }
+                  Log (('  ' * $nivel) + $ct + ' | nombre="' + $nm + '" | id="' + $aid + '" | clase="' + $cls + '" | ' + ($patrones -join ','))
+                  Volcar $hijo ($nivel + 1)
+                } catch { }
+                $hijo = $walk.GetNextSibling($hijo)
+              }
             }
-            Start-Sleep -Seconds 20
-            Shot 'final'
 
-            $el = (Get-Date) - $t0
-            $dur = [int]$el.TotalSeconds + 2
-            Log ('Duracion util: ' + [string]$dur + ' s')
-            $dur | Out-File -FilePath (Join-Path $out 'duracion.txt') -Encoding ascii
+            Log '== Arbol del panel =='
+            $raiz = [System.Windows.Automation.AutomationElement]::RootElement
+            $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $panel.Id)
+            $ventana = $raiz.FindFirst([System.Windows.Automation.TreeScope]::Children, $cond)
+            if ($ventana) { Log ('Ventana: ' + $ventana.Current.Name); Volcar $ventana 0 } else { Log 'No se encontro la ventana por pid' }
 
-            Log '== Parar grabacion =='
-            try { Stop-Process -Id $rec.Id -Force -ErrorAction SilentlyContinue } catch {}
-            Start-Sleep -Seconds 5
-            if (Test-Path $mp4) { Log ('Video: ' + (Get-Item $mp4).Length + ' bytes') } else { Log 'No se creo el video' }
+            Log '== Pulsar Anadir =='
+            $condBoton = New-Object System.Windows.Automation.AndCondition(
+              (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)),
+              (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Añadir'))
+            )
+            $boton = $ventana.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condBoton)
+            if ($boton) {
+              $inv = $null
+              if ($boton.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) { $inv.Invoke(); Log 'Anadir pulsado' } else { Log 'Sin InvokePattern' }
+              Start-Sleep -Seconds 3
+              $ventana2 = $raiz.FindFirst([System.Windows.Automation.TreeScope]::Children, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $panel.Id)))
+              Log '== Arbol tras pulsar Anadir =='
+              Volcar $ventana2 0
+            } else { Log 'No se encontro el boton Anadir' }
+
             Log 'FIN'
-      - run:
-          name: Recortar el video al tramo util
-          shell: powershell.exe
-          command: |
-            $out = Join-Path (Get-Location) 'grabacion'
-            $mp4 = Join-Path $out 'escritorio.mp4'
-            $dur = 0
-            if (Test-Path (Join-Path $out 'duracion.txt')) { $dur = [int](Get-Content (Join-Path $out 'duracion.txt')) }
-            if ((Test-Path $mp4) -and $dur -gt 0) {
-              $ff = 'C:\ProgramData\chocolatey\bin\ffmpeg.exe'
-              # Recodificar, no copiar: el ultimo fragmento del origen viene truncado y
-              # copiarlo dejaria un mp4 que falla al final. Se recorta 1 s antes del corte.
-              $corte = $dur - 1
-              & $ff -hide_banner -loglevel error -y -i $mp4 -t $corte -c:v libx264 -preset veryfast -pix_fmt yuv420p -movflags +faststart (Join-Path $out 'dropbox-conexion.mp4')
-              if (Test-Path (Join-Path $out 'dropbox-conexion.mp4')) { Write-Host ('Recodificado a ' + $corte + ' s') } else { Write-Host 'Fallo el recorte' }
-            } else { Write-Host 'Sin video que recortar' }
       - store_artifacts:
-          path: grabacion
-          destination: grabacion
+          path: uia
+          destination: uia
 
 workflows:
-  grabacion:
+  reconocimiento:
     jobs:
-      - grabacion
+      - reconocimiento
