@@ -4,7 +4,7 @@ version: 2.1
 # el arbol del dialogo de unidad, para conocer los controles exactos.
 
 jobs:
-  reconocimiento2:
+  reconocimiento3:
     machine:
       image: windows-server-2022-gui:current
     resource_class: windows.medium
@@ -18,7 +18,7 @@ jobs:
             $ErrorActionPreference = 'Continue'
             $out = Join-Path (Get-Location) 'uia'
             New-Item -ItemType Directory -Force -Path $out | Out-Null
-            $dump = Join-Path $out 'uia2.txt'
+            $dump = Join-Path $out 'uia3.txt'
             function Log($m) { $m | Tee-Object -FilePath $dump -Append; Write-Host $m }
 
             Add-Type -AssemblyName UIAutomationClient
@@ -35,11 +35,11 @@ jobs:
             }
             if (-not $panel) { Log 'ERROR: el panel no aparecio'; exit 1 }
             Start-Sleep -Seconds 3
-            Log ('Panel pid ' + $panel.Id)
+            Log ('Panel pid ' + [string]$panel.Id + ' (pid de este script: ' + [string]$PID + ')')
 
             $raiz = [System.Windows.Automation.AutomationElement]::RootElement
-            function Ventanas($pid) {
-              $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $pid)
+            function Ventanas($procId) {
+              $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, [int]$procId)
               return $raiz.FindAll([System.Windows.Automation.TreeScope]::Children, $cond)
             }
 
@@ -93,6 +93,6 @@ jobs:
           destination: uia
 
 workflows:
-  reconocimiento2:
+  reconocimiento3:
     jobs:
-      - reconocimiento2
+      - reconocimiento3
