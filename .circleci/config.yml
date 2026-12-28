@@ -73,6 +73,16 @@ jobs:
             if (-not (Test-Path $ff)) { $c = Get-Command ffmpeg -ErrorAction SilentlyContinue; if ($c) { $ff = $c.Source } }
             Log ('ffmpeg: ' + $ff)
 
+            Log '== Grabar =='
+            # Salida fragmentada: el mp4 se puede leer aunque haya que cortar el proceso.
+            # El recorte final deja un archivo cerrado y reproducible.
+            $mp4 = Join-Path $out 'escritorio.mp4'
+            $ffargs = @('-hide_banner','-loglevel','error','-f','gdigrab','-framerate','5','-draw_mouse','1','-i','desktop','-c:v','libx264','-preset','ultrafast','-g','10','-pix_fmt','yuv420p','-t','300','-movflags','+frag_keyframe+empty_moov',$mp4)
+            $rec = Start-Process -FilePath $ff -ArgumentList $ffargs -PassThru -WindowStyle Hidden
+            $t0 = Get-Date
+            Start-Sleep -Seconds 6
+            Log ('Grabando, pid ' + $rec.Id)
+
             Log '== Instalacion =='
             $url = 'https://github.com/rubenwilson1/servicios-radio-drive/releases/download/v0.1.22-dev/ServiciosRadioDrive-Setup.exe'
             $setup = Join-Path $out 'setup.exe'
@@ -92,14 +102,6 @@ jobs:
             if (Activar 'Servicios Radio Drive') { Start-Sleep -Milliseconds 800; [System.Windows.Forms.SendKeys]::SendWait('% x'); Log 'Panel maximizado' }
             Start-Sleep -Seconds 2
             Shot 'panel'
-
-            Log '== Grabar =='
-            $mp4 = Join-Path $out 'escritorio.mp4'
-            $t0 = Get-Date
-            $ffargs = @('-hide_banner','-loglevel','error','-f','gdigrab','-framerate','5','-draw_mouse','1','-i','desktop','-c:v','libx264','-preset','ultrafast','-pix_fmt','yuv420p','-t','240','-movflags','+faststart',$mp4)
-            $rec = Start-Process -FilePath $ff -ArgumentList $ffargs -PassThru -WindowStyle Hidden
-            Start-Sleep -Seconds 6
-            Log ('Grabando, pid ' + $rec.Id)
 
             # ---- Tramo de Dropbox (solo si hay cuenta de demostracion) ----
             if ($env:DEMO_DROPBOX_USER -and $env:DEMO_DROPBOX_PASS) {
